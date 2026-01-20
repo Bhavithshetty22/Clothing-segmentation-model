@@ -62,9 +62,10 @@ class ClothingDetector:
             iou=config.YOLO_IOU
         )
         
-        detections = {}
-        person_boxes = []
+        detections: Dict[str, List[Tuple[int, int, int, int]]] = {}
+        person_boxes: List[Tuple[int, int, int, int]] = []
         detected_classes = set()
+        debug_dets: List[Tuple[str, float]] = []
         
         # Process results
         for result in results:
@@ -75,6 +76,11 @@ class ClothingDetector:
                     class_id = int(box.cls[0])
                     class_name = result.names[class_id].lower()
                     detected_classes.add(class_name)
+                    try:
+                        conf = float(box.conf[0])
+                        debug_dets.append((class_name, conf))
+                    except Exception:
+                        pass
                     
                     # Store person detections for fallback
                     if class_name == "person":
@@ -95,6 +101,9 @@ class ClothingDetector:
         # Debug: Show what YOLO detected
         if detected_classes:
             print(f"  YOLO detected classes: {', '.join(sorted(detected_classes))}")
+            if debug_dets:
+                top = sorted(debug_dets, key=lambda x: x[1], reverse=True)[:8]
+                print("  YOLO top conf:", ", ".join([f"{n}:{c:.2f}" for n, c in top]))
         
         # Fallback: Use pose estimation if available, otherwise use bounding box regions
         if not detections:
@@ -112,8 +121,77 @@ class ClothingDetector:
                 print("  ⚠ No specific clothing items detected, using person bounding box as fallback")
                 print("  💡 Creating approximate regions: upper body (tshirt), lower body (jeans), feet (shoes)")
                 detections = self._create_fallback_regions(person_boxes, image_path)
+        else:
+            # If we detected something but missed key wardrobe categories, backfill from person box.
+            # This is especially important because the current trained YOLO dataset only includes
+            # tshirt+jeans (no shoes/accessories), so those will never be detected by YOLO.
+            if person_boxes:
+                want = ["tshirt", "shoes"]
+                missing = [k for k in want if k not in detections]
+                if missing:
+                    print(f"  ⚠ YOLO missed {missing}; adding approximate regions from person box fallback")
+                    fallback = self._create_fallback_regions(person_boxes, image_path)
+                    for k in missing:
+                        if k in fallback:
+                            detections[k] = fallback[k]
+            else:
+                # If the model does not have a 'person' class (common with custom fashion YOLO),
+                # we can still create reasonable regions from detected jeans boxes.
+                if "jeans" in detections:
+                    img = cv2.imread(image_path)
+                    if img is not None:
+                        img_h, img_w = img.shape[:2]
+                        want = ["tshirt", "shoes"]
+                        missing = [k for k in want if k not in detections]
+                        if missing:
+                            print(f"  ⚠ YOLO missed {missing}; synthesizing regions from jeans box")
+                            synth = self._create_regions_from_jeans(detections["jeans"], img_w, img_h)
+                            for k in missing:
+                                if k in synth:
+                                    detections[k] = synth[k]
         
         return detections
+
+    def _create_regions_from_jeans(
+        self,
+        jeans_boxes: List[Tuple[int, int, int, int]],
+        img_w: int,
+        img_h: int
+    ) -> Dict[str, List[Tuple[int, int, int, int]]]:
+        """
+        Create approximate tshirt/shoes regions from jeans detections.
+        Useful when the custom YOLO model does not include the 'person' class.
+        """
+        if not jeans_boxes:
+            return {}
+
+        # Union of jeans boxes
+        x1 = min(b[0] for b in jeans_boxes)
+        y1 = min(b[1] for b in jeans_boxes)
+        x2 = max(b[2] for b in jeans_boxes)
+        y2 = max(b[3] for b in jeans_boxes)
+
+        # Expand a bit horizontally for better coverage
+        jw = max(1, x2 - x1)
+        expand = int(jw * 0.15)
+        ux1 = max(0, x1 - expand)
+        ux2 = min(img_w, x2 + expand)
+
+        regions: Dict[str, List[Tuple[int, int, int, int]]] = {}
+
+        # tshirt region: from near top to jeans waistband (y1)
+        tshirt_y1 = max(0, int(img_h * 0.05))
+        tshirt_y2 = max(tshirt_y1 + 20, min(img_h, y1))
+        if tshirt_y2 - tshirt_y1 >= 30 and ux2 - ux1 >= 40:
+            regions["tshirt"] = [(ux1, tshirt_y1, ux2, tshirt_y2)]
+
+        # shoes region: from jeans bottom (y2) to bottom of image
+        shoes_y1 = max(0, min(img_h - 1, y2))
+        shoes_y2 = min(img_h, shoes_y1 + int(img_h * 0.18))
+        if shoes_y2 - shoes_y1 >= 25 and ux2 - ux1 >= 40:
+            regions["shoes"] = [(ux1, shoes_y1, ux2, shoes_y2)]
+
+        return regions
     
     def _create_fallback_regions(self, person_boxes: List[Tuple[int, int, int, int]], 
                                 image_path: str = None) -> Dict[str, List[Tuple[int, int, int, int]]]:

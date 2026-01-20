@@ -15,8 +15,8 @@ WARDROBE_DIR.mkdir(exist_ok=True)
 MODELS_DIR.mkdir(exist_ok=True)
 
 # YOLO Configuration
-YOLO_MODEL = "yolov8n.pt"  # Can be yolov8s.pt, yolov8m.pt, yolov8l.pt, yolov8x.pt
-YOLO_CONFIDENCE = 0.25
+YOLO_MODEL = str(BASE_DIR / "runs" / "detect" / "runs" / "detect" / "fashion_detection_90pct" / "weights" / "best.pt")
+YOLO_CONFIDENCE = 0.15
 YOLO_IOU = 0.45
 
 # Clothing classes to detect

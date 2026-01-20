@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Convert DeepFashion2 dataset to YOLO format for detection training"""
 
 import json
@@ -7,6 +8,13 @@ from pathlib import Path
 import shutil
 from typing import Dict, List, Tuple
 import argparse
+import sys
+
+# Fix Windows encoding
+if sys.platform == 'win32':
+    import codecs
+    sys.stdout = codecs.getwriter('utf-8')(sys.stdout.buffer, 'strict')
+    sys.stderr = codecs.getwriter('utf-8')(sys.stderr.buffer, 'strict')
 
 class DeepFashion2ToYOLO:
     """Convert DeepFashion2 annotations to YOLO format"""
@@ -151,45 +159,79 @@ class DeepFashion2ToYOLO:
                 with open(anno_file, 'r', encoding='utf-8') as f:
                     ann_data = json.load(f)
                 
-                # Find image file
+                # Find image file - use same logic as convert_deepfashion2.py
                 img_stem = anno_file.stem
+                img_filename = img_stem + ".jpg"
                 img_path = None
                 
-                # Try different extensions and paths
-                for ext in ['.jpg', '.JPG', '.jpeg', '.JPEG']:
-                    if self.structure == "kaggle":
-                        # Kaggle structure: image/ subdirectory
-                        potential_path = images_dir / f"{img_stem}{ext}"
-                    else:
-                        potential_path = images_dir / f"{img_stem}{ext}"
-                    
-                    if potential_path.exists():
-                        img_path = potential_path
-                        break
+                # Try annotation stem name first (most common case)
+                img_path = images_dir / img_filename
+                if not img_path.exists():
+                    # Try the stem directly
+                    img_path = images_dir / (img_stem + ".jpg")
+                    if not img_path.exists():
+                        # Try different extensions
+                        for ext in [".jpg", ".png", ".JPG", ".PNG", ".jpeg", ".JPEG"]:
+                            alt_path = images_dir / (img_stem + ext)
+                            if alt_path.exists():
+                                img_path = alt_path
+                                break
                 
                 if not img_path or not img_path.exists():
+                    if skipped < 5:
+                        print(f"  Warning: Could not find image for {anno_file.name}")
+                        print(f"     Looking for: {img_filename}")
+                        print(f"     Images dir: {images_dir}")
+                        print(f"     Images dir exists: {images_dir.exists()}")
+                        if images_dir.exists():
+                            sample_files = list(images_dir.glob("*"))[:5]
+                            print(f"     Sample files in dir: {[f.name for f in sample_files]}")
                     skipped += 1
                     continue
                 
-                # Load image to get dimensions
-                img = cv2.imread(str(img_path))
-                if img is None:
+                # Get image dimensions without loading full image (faster)
+                try:
+                    img = cv2.imread(str(img_path), cv2.IMREAD_UNCHANGED)
+                    if img is None:
+                        skipped += 1
+                        continue
+                    img_h, img_w = img.shape[:2]
+                    del img  # Free memory immediately
+                except Exception:
                     skipped += 1
                     continue
-                
-                img_h, img_w = img.shape[:2]
                 
                 # Process items
                 yolo_labels = []
                 item_keys = [k for k in ann_data.keys() if k.startswith("item")]
                 
+                if not item_keys:
+                    if skipped < 5:
+                        print(f"  Warning: No items found in {anno_file.name}")
+                    skipped += 1
+                    continue
+                
                 for item_key in item_keys:
-                    item_data = ann_data.get(item_key, {})
-                    if not item_data:
+                    item_data = ann_data.get(item_key)
+                    if not item_data or not isinstance(item_data, dict):
                         continue
                     
-                    # Get category
+                    # Get category - DeepFashion2 uses "category_name" or "category_id"
                     category_name = item_data.get("category_name", "")
+                    if not category_name:
+                        # Try category_id mapping
+                        category_id = item_data.get("category_id")
+                        if category_id is not None:
+                            # Map category_id to name (DeepFashion2 has 13 categories)
+                            category_map_by_id = {
+                                1: "short_sleeved_shirt", 2: "long_sleeved_shirt",
+                                3: "short_sleeved_outwear", 4: "long_sleeved_outwear",
+                                5: "vest", 6: "sling", 7: "shorts", 8: "trousers",
+                                9: "skirt", 10: "short_sleeved_dress", 11: "long_sleeved_dress",
+                                12: "vest_dress", 13: "sling_dress"
+                            }
+                            category_name = category_map_by_id.get(category_id, "")
+                    
                     if not category_name:
                         continue
                     
@@ -198,13 +240,23 @@ class DeepFashion2ToYOLO:
                     if class_id is None:
                         continue  # Skip unmapped categories
                     
-                    # Get segmentation
-                    segmentation = item_data.get("segmentation", [])
-                    if not segmentation:
-                        continue
+                    # Get bounding box - DeepFashion2 has "bounding_box" field (more reliable)
+                    bbox = None
+                    bbox_data = item_data.get("bounding_box", [])
+                    if bbox_data and len(bbox_data) >= 4:
+                        # bounding_box format: [x1, y1, x2, y2]
+                        try:
+                            x1, y1, x2, y2 = [int(float(v)) for v in bbox_data[:4]]
+                            bbox = (x1, y1, x2, y2)
+                        except (ValueError, TypeError):
+                            pass
                     
-                    # Convert to bounding box
-                    bbox = self._polygon_to_bbox(segmentation, img_w, img_h)
+                    # Fallback to segmentation polygon if bounding_box not available
+                    if not bbox:
+                        segmentation = item_data.get("segmentation", [])
+                        if segmentation:
+                            bbox = self._polygon_to_bbox(segmentation, img_w, img_h)
+                    
                     if not bbox:
                         continue
                     
@@ -223,9 +275,9 @@ class DeepFashion2ToYOLO:
                     skipped += 1
                     continue
                 
-                # Copy image
+                # Copy image (use copyfile instead of copy2 for speed - no metadata needed)
                 output_img_path = self.output_dir / "images" / split / img_path.name
-                shutil.copy2(img_path, output_img_path)
+                shutil.copyfile(img_path, output_img_path)
                 
                 # Save YOLO label file
                 label_path = self.output_dir / "labels" / split / f"{img_stem}.txt"
@@ -234,8 +286,8 @@ class DeepFashion2ToYOLO:
                 
                 processed += 1
                 
-                if processed % 1000 == 0:
-                    print(f"  Processed: {processed}, Skipped: {skipped}")
+                if processed % 500 == 0:
+                    print(f"  Processed: {processed}, Skipped: {skipped} ({(processed/(processed+skipped)*100):.1f}% success)")
             
             except Exception as e:
                 skipped += 1

@@ -15,7 +15,8 @@ def check_yolo_installed():
 
 def train_yolo(dataset_yaml: str, model: str = "yolov8n.pt", 
                epochs: int = 50, imgsz: int = 640, batch: int = 8,
-               device: str = "0", project: str = "runs/detect", name: str = "fashion_detection"):
+               device: str = "0", project: str = "runs/detect", name: str = "fashion_detection",
+               patience: int = 10, lr0: float = None, lrf: float = None):
     """
     Train YOLO model for clothing detection
     
@@ -51,6 +52,10 @@ def train_yolo(dataset_yaml: str, model: str = "yolov8n.pt",
     print(f"\n{'='*60}\n")
     
     # Build YOLO training command
+    # Reduce workers on Windows to avoid paging file issues
+    import platform
+    workers = 0 if platform.system() == "Windows" else 8  # 0 = main process only on Windows
+    
     cmd = [
         "yolo",
         "detect",
@@ -63,10 +68,18 @@ def train_yolo(dataset_yaml: str, model: str = "yolov8n.pt",
         f"device={device}",
         f"project={project}",
         f"name={name}",
-        "patience=10",  # Early stopping
+        f"workers={workers}",  # Reduce workers on Windows
+        f"patience={patience}",  # Early stopping
         "save=True",
         "plots=True",
+        "amp=True",  # Mixed precision for speed
     ]
+    
+    # Add learning rate if specified
+    if lr0 is not None:
+        cmd.append(f"lr0={lr0}")
+    if lrf is not None:
+        cmd.append(f"lrf={lrf}")
     
     try:
         # Run training
@@ -104,6 +117,12 @@ def main():
                        help="Project directory")
     parser.add_argument("--name", type=str, default="fashion_detection",
                        help="Run name")
+    parser.add_argument("--patience", type=int, default=10,
+                       help="Early stopping patience (epochs)")
+    parser.add_argument("--lr0", type=float, default=None,
+                       help="Initial learning rate (auto if None)")
+    parser.add_argument("--lrf", type=float, default=None,
+                       help="Final learning rate factor (auto if None)")
     
     args = parser.parse_args()
     
@@ -115,7 +134,10 @@ def main():
         batch=args.batch,
         device=args.device,
         project=args.project,
-        name=args.name
+        name=args.name,
+        patience=args.patience,
+        lr0=args.lr0,
+        lrf=args.lrf
     )
     
     if success:

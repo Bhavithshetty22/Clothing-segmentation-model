@@ -1,0 +1,14 @@
+# YOLO Dataset Configuration
+# Generated from DeepFashion2
+
+path: E:\fitsense2\yolo_dataset  # dataset root dir
+train: images/train  # train images (relative to 'path')
+val: images/val  # val images (relative to 'path')
+test: images/test  # test images (optional, relative to 'path')
+
+# Classes
+names:
+  0: tshirt
+  1: jeans
+
+nc: 2  # number of classes

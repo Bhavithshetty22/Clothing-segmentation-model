@@ -58,6 +58,9 @@ def main():
         viz_path = config.UPLOAD_DIR / f"{args.user_id}_detections.jpg"
         detector.visualize_detections(str(image_path), detections, str(viz_path))
         print(f"✓ Detection visualization saved to {viz_path}")
+        
+        # Also save visualization in results for API
+        results["detection_visualization_path"] = str(viz_path)
     
     # Print summary
     print("\n📊 Results Summary:")

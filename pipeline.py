@@ -71,6 +71,14 @@ class OutfitProcessingPipeline:
         }
         print(f"✓ Detected items: {results['detections']}")
         
+        # Save detection visualization
+        try:
+            viz_path = config.UPLOAD_DIR / f"{user_id}_detections.jpg"
+            self.detector.visualize_detections(image_path, detections, str(viz_path))
+            results["detection_visualization_path"] = str(viz_path)
+        except Exception as e:
+            print(f"⚠ Could not save detection visualization: {e}")
+        
         if not detections:
             print("⚠ No clothing items detected!")
             print("💡 Tip: Default YOLO model may not detect specific clothing items.")
